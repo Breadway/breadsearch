@@ -40,6 +40,8 @@ jobs:
 
       - name: build
         run: cd src && bash ci/build.sh cargo build --release --workspace --features full --target-dir target
+      - name: test
+        run: cd src && bash ci/build.sh cargo test --release --workspace --features full
 
       - name: stage artifacts
         run: |
