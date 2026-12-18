@@ -43,6 +43,18 @@ jobs:
       - name: test
         run: cd src && bash ci/build.sh cargo test --release --workspace --features full
 
+
+      - name: capture debug symbols
+        run: |
+          set -euo pipefail
+          mkdir -p symbols
+          cp src/target/release/breadsearch src/target/release/breadmill symbols/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: breadsearch-dev-symbols
+          path: symbols/
+
       - name: stage artifacts
         run: |
           set -euo pipefail
