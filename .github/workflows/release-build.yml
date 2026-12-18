@@ -43,6 +43,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          cp "target/release/breadsearch" "dist/breadsearch.unstripped"
+          cp "target/release/breadmill" "dist/breadmill.unstripped"
           cp "target/release/breadsearch" "dist/breadsearch-x86_64"
           strip "dist/breadsearch-x86_64"
           sha256sum "dist/breadsearch-x86_64" | awk '{print $1}' > "dist/breadsearch-x86_64.sha256"
