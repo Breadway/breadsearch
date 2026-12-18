@@ -196,6 +196,7 @@ fn install_bundled_runtime(cache: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot secure ONNX Runtime cache {}: {e}", cache.display()))?;
 
     let _lock = RuntimeCacheLock::acquire(cache)?;
+    sweep_stale_runtime_temps(cache);
     install_library(cache, "libonnxruntime.so.1.28.0", expected_runtime)?;
     install_library(
         cache,
@@ -203,6 +204,26 @@ fn install_bundled_runtime(cache: &Path) -> Result<(), String> {
         expected_providers,
     )?;
     Ok(())
+}
+
+/// Remove temp files an earlier installer left behind when it died before
+/// publishing. Safe only because the caller holds the install lock: no live
+/// installer can own a temp file while the sweep runs. Best effort per entry,
+/// since a leftover is a growth problem to shrink, not a correctness failure.
+fn sweep_stale_runtime_temps(cache: &Path) {
+    let Ok(entries) = fs::read_dir(cache) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let is_runtime_temp = name.starts_with(".libonnxruntime") && name.ends_with(".tmp");
+        if is_runtime_temp {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn is_regular_file(path: &Path) -> Result<bool, String> {
@@ -584,6 +605,38 @@ mod runtime_cache_tests {
                 .mode()
                 & 0o777,
             0o644
+        );
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn stale_install_temps_are_swept_without_touching_other_files() {
+        let temp = std::env::temp_dir().join(format!(
+            "breadmill-runtime-stale-temps-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp);
+        fs::create_dir_all(&temp).unwrap();
+        for stale in [
+            ".libonnxruntime.so.1.28.0.999999.0.tmp",
+            ".libonnxruntime_providers_shared.so.999999.1.tmp",
+        ] {
+            fs::write(temp.join(stale), b"partial library from a dead installer").unwrap();
+        }
+        fs::write(temp.join("keep.txt"), b"unrelated").unwrap();
+        install_bundled_runtime(&temp).unwrap();
+        assert!(!temp.join(".libonnxruntime.so.1.28.0.999999.0.tmp").exists());
+        assert!(!temp
+            .join(".libonnxruntime_providers_shared.so.999999.1.tmp")
+            .exists());
+        assert_eq!(fs::read(temp.join("keep.txt")).unwrap(), b"unrelated");
+        assert_eq!(
+            fs::read(temp.join("libonnxruntime.so.1.28.0")).unwrap(),
+            include_bytes!(env!("BREADMILL_ORT_RUNTIME_LIB"))
+        );
+        assert_eq!(
+            fs::read(temp.join("libonnxruntime_providers_shared.so")).unwrap(),
+            include_bytes!(env!("BREADMILL_ORT_RUNTIME_PROVIDERS"))
         );
         fs::remove_dir_all(temp).unwrap();
     }
