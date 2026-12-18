@@ -30,6 +30,13 @@ jobs:
       - name: test
         run: cd src && bash ci/build.sh cargo test --release --locked --workspace --features full
 
+      # Debug symbols for breadbug, keyed by build-id, taken from the
+      # unstripped binaries (the strip happens in "prepare artifacts").
+      - name: publish debug symbols
+        run: |
+          cd src
+          bash ci/publish-symbols.sh target/release/breadsearch target/release/breadmill
+
       - name: prepare artifacts
         run: |
           set -euo pipefail
