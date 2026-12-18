@@ -9,6 +9,7 @@ use gtk4::{
 };
 
 mod bread_events;
+mod breadbug;
 mod listen;
 mod screenshot;
 
@@ -386,6 +387,12 @@ fn main() {
         )
         .with_writer(std::io::stderr)
         .init();
+
+    breadbug::enable(
+        bread_events::APP_ID,
+        breadbug::strict_options(env!("CARGO_PKG_VERSION")),
+        "BREADSEARCH_TEST_PANIC_AFTER_TICKS",
+    );
 
     if std::env::args().nth(1).as_deref() == Some("listen") {
         listen::run();

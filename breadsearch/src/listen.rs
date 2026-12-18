@@ -13,7 +13,7 @@ use crate::bread_events::APP_ID;
 /// breadd being absent is not an error: [`BreadClient::subscribe`] reconnects
 /// with backoff, and `on_event` simply isn't called until the daemon is up.
 pub fn run() {
-    let client = BreadClient::connect(APP_ID);
+    let client = BreadClient::connect_without_bug_reporting(APP_ID);
     if client.health().is_none() {
         eprintln!(
             "breadsearch: breadd unreachable; command subscription will connect when it comes back"
@@ -48,7 +48,7 @@ fn handle_open() {
     // Same as running `breadsearch` from a keybind: the PID-file toggle
     // shows the overlay (or dismisses it if it is already up).
     let result = spawn_self();
-    let client = BreadClient::connect(APP_ID);
+    let client = BreadClient::connect_without_bug_reporting(APP_ID);
     match result {
         Ok(_) => client.emit("bread.search.open.done", serde_json::json!({})),
         Err(e) => {
