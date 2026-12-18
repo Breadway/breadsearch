@@ -39,10 +39,23 @@ jobs:
       - name: test
         run: bash ci/build.sh cargo test --release --locked --workspace --features full
 
+      - name: capture debug symbols
+        run: |
+          set -euo pipefail
+          mkdir -p symbols
+          cp target/release/breadsearch target/release/breadmill symbols/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: breadsearch-symbols
+          path: symbols/
+
       - name: stage artifacts
         run: |
           set -euo pipefail
           mkdir -p dist
+          cp "target/release/breadsearch" "dist/breadsearch.unstripped"
+          cp "target/release/breadmill" "dist/breadmill.unstripped"
           cp "target/release/breadsearch" "dist/breadsearch-x86_64"
           strip "dist/breadsearch-x86_64"
           sha256sum "dist/breadsearch-x86_64" | awk '{print $1}' > "dist/breadsearch-x86_64.sha256"
