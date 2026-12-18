@@ -1,3 +1,9 @@
 [workspace]
 members = ["breadsearch-shared", "breadmill", "breadsearch"]
 resolver = "2"
+
+# Keep line tables in release builds so breadbug can resolve crash frames to
+# file and line. The shipped binaries are stripped after the symbols are
+# published (see ci/publish-symbols.sh), so users do not download them.
+[profile.release]
+debug = "line-tables-only"
