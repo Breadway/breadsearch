@@ -12,6 +12,7 @@ use std::{
 use ignore::WalkBuilder;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::{chunk, embed::OrtEmbedder, extract, power, store::Store, sync_ext::MutexExt};
 
@@ -340,13 +341,8 @@ impl Indexer {
         }
 
         eprintln!("breadmill: extracting {}", path_str);
-        let text = match extract::extract(path) {
-            Ok(t) if !t.trim().is_empty() => t,
-            Ok(_) => return,
-            Err(e) => {
-                eprintln!("breadmill: extract {}: {}", path_str, e);
-                return;
-            }
+        let Some(text) = extract_text_guarded(path) else {
+            return;
         };
 
         let hash = sha256_str(text.as_bytes());
@@ -478,11 +474,53 @@ fn sha256_str(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Extract text from one file, returning None for empty text, extraction
+/// errors, and extractor panics. pdf-extract unwraps internally on some
+/// malformed PDFs (InvalidContentStream), which used to kill the indexing
+/// worker thread. Catching the panic here keeps the worker alive and skips
+/// just that file (SEARCH-15).
+fn extract_text_guarded(path: &Path) -> Option<String> {
+    match catch_unwind(AssertUnwindSafe(|| extract::extract(path))) {
+        Ok(Ok(text)) if !text.trim().is_empty() => Some(text),
+        Ok(Ok(_)) => None,
+        Ok(Err(e)) => {
+            eprintln!("breadmill: extract {}: {}", path.display(), e);
+            None
+        }
+        Err(_) => {
+            eprintln!(
+                "breadmill: extract {}: extractor panicked, skipping file",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
 pub fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
         PathBuf::from(home).join(rest)
     } else {
         PathBuf::from(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_text_guarded;
+    use std::io::Write;
+
+    #[test]
+    fn malformed_pdf_is_skipped_without_panicking() {
+        let path =
+            std::env::temp_dir().join(format!("breadmill-malformed-{}.pdf", std::process::id()));
+        let mut file = std::fs::File::create(&path).expect("create malformed pdf fixture");
+        file.write_all(b"%PDF-1.4\n% garbage content stream, not a real pdf\n")
+            .expect("write malformed pdf fixture");
+        drop(file);
+        let result = extract_text_guarded(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(result, None);
     }
 }
