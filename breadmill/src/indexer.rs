@@ -480,7 +480,14 @@ fn sha256_str(bytes: &[u8]) -> String {
 /// worker thread. Catching the panic here keeps the worker alive and skips
 /// just that file (SEARCH-15).
 fn extract_text_guarded(path: &Path) -> Option<String> {
-    match catch_unwind(AssertUnwindSafe(|| extract::extract(path))) {
+    extract_text_guarded_with(path, extract::extract)
+}
+
+fn extract_text_guarded_with<F>(path: &Path, extract_fn: F) -> Option<String>
+where
+    F: FnOnce(&Path) -> extract::ExtractResult,
+{
+    match catch_unwind(AssertUnwindSafe(|| extract_fn(path))) {
         Ok(Ok(text)) if !text.trim().is_empty() => Some(text),
         Ok(Ok(_)) => None,
         Ok(Err(e)) => {
@@ -508,8 +515,27 @@ pub fn expand_home(path: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_text_guarded;
-    use std::io::Write;
+    use super::{extract_text_guarded, extract_text_guarded_with};
+    use std::{io::Write, path::Path};
+
+    #[test]
+    fn panicking_extractor_is_skipped_and_worker_survives() {
+        let result = extract_text_guarded_with(Path::new("panicking-fixture.pdf"), |_| {
+            panic!("SEARCH-15 simulated extractor panic")
+        });
+        assert_eq!(result, None);
+
+        let recovered =
+            extract_text_guarded_with(Path::new("fine.txt"), |_| Ok("worker alive".to_string()));
+        assert_eq!(recovered.as_deref(), Some("worker alive"));
+
+        let path =
+            std::env::temp_dir().join(format!("breadmill-still-alive-{}.txt", std::process::id()));
+        std::fs::write(&path, "still alive").expect("write follow up text fixture");
+        let production = extract_text_guarded(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(production.as_deref(), Some("still alive"));
+    }
 
     #[test]
     fn malformed_pdf_is_skipped_without_panicking() {
