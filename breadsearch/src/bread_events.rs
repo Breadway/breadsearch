@@ -11,7 +11,7 @@ use bread_utils::bread_client::BreadClient;
 pub const APP_ID: &str = "search";
 
 fn client() -> BreadClient {
-    BreadClient::connect(APP_ID)
+    BreadClient::connect_without_bug_reporting(APP_ID)
 }
 
 pub fn emit_opened() {
