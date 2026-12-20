@@ -14,6 +14,8 @@ permissions:
   contents: read
 
 on:
+  pull_request:
+    branches: ['main']
   push:
     branches: ['feature/**', 'fix/**']
   workflow_dispatch:
