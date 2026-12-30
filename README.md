@@ -6,18 +6,36 @@ This is **not** [breadbox](https://git.breadway.dev/Breadway/breadbox). breadsea
 
 Two binaries in one Cargo workspace:
 
-- **breadmill**: background daemon. Walks configured directories, extracts text, chunks and embeds documents with [nomic-embed-text-v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) (768-dim ONNX), stores vectors in an HNSW index (usearch) backed by SQLite metadata, and serves queries over a Unix socket. Watches for filesystem changes and re-indexes incrementally.
+- **breadmill**: standalone search daemon. Watches configured directories and answers Unix socket queries. Choose lexical SQLite FTS5, hybrid FTS5 plus BGE, or the legacy Nomic/USearch engine.
 - **breadsearch**: GTK4 overlay GUI. Queries breadmill via the Unix socket and shows ranked results. Press Enter to open a file, Ctrl+Enter to reveal its folder, Esc to close. Bind it to a hotkey (e.g. Super+/) and invoke it as a toggle.
 
-## Build
+## Headless builds
+
+Build just the backend, without GTK:
+
+```sh
+cargo build --locked --release -p breadmill                     # lexical, no model or ORT
+cargo build --locked --release -p breadmill --features semantic # hybrid, CPU
+target/release/breadmill fetch-bge                              # hybrid only
+```
+
+In the `[search]` section of `~/.config/breadsearch/config.toml`, set `engine = "hybrid"` or `engine = "lexical"` and restart breadmill. The `full` distribution still selects `legacy` when omitted, pending corpus evaluation. Without the legacy feature, the build uses hybrid if compiled with `semantic`, otherwise lexical. The `[model]` table and accelerator flags are legacy settings. `fetch-model` follows the selected engine; `fetch-bge` always targets the pinned BGE-small-en-v1.5 INT8 export. Only the fetch commands download weights.
+
+The first run rebuilds from original documents into a separate `fts1-*.sqlite` file in the state directory. Allow space for both generations. Lexical edits commit before embedding. The CPU child starts on pending work, explicit load or demand. It embeds 448-token passages with 64-token overlap. `idle_seconds = 300` controls eviction (0 disables it). Explicit unload pauses backfill until a query or load. Missing weights, cold starts and semantic timeouts leave keyword search available. A first keyword-only response can miss synonyms; retry after `model_ready` and check `semantic_coverage`. To roll back, stop the daemon, select `legacy` in the full build and restart with the original model and state. Reindex if the files changed during the trial.
+
+The existing JSON socket returns file hits with extra `mode`, `degraded_reason` and `score_kind` fields. Lite scores use reciprocal rank fusion, not cosine thresholds. `indexed` counts files, `pending` counts documents awaiting embeddings in hybrid mode. Search is limited to 1,000 results and 16 literal keyword terms. Extracted text is capped at 4 MiB per document. Power settings govern scans and semantic backfill.
+
+For a disposable two-document test, use `python3 breadmill/tests/lite.py target/release/breadmill lexical`. For a hybrid build after fetching BGE, use `TEST_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}" python3 breadmill/tests/lite.py target/release/breadmill hybrid`. The probe isolates config, socket and state, checks edits and restarts, and prints process-tree PSS and 30-request latency. Evaluate first-response and warm relevance on representative files before changing distribution defaults.
+
+## Full build and legacy engine
 
 System dependencies: `gtk4`, `gtk4-layer-shell`, `librsvg`.
 
 ```
-cargo build --release
+cargo build --release --features full
 ```
 
-The breadmill build downloads the CPU ONNX Runtime 1.28.0 library at build time and embeds it in the binary. On first model load, breadmill installs it into `~/.cache/breadsearch/runtime/` and uses it by default, so no system `onnxruntime` package is required. Set `ORT_DYLIB_PATH` to override the bundled CPU runtime with a provider-enabled runtime for an optional accelerator.
+Semantic and full builds download the CPU ONNX Runtime 1.28.0 library at build time and embed it in the binary. On first model load, breadmill installs it into `~/.cache/breadsearch/runtime/` and uses it by default, so no system `onnxruntime` package is required. Set `ORT_DYLIB_PATH` to override the bundled CPU runtime with a provider-enabled runtime for an optional accelerator.
 
 Optional features:
 

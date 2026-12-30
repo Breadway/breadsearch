@@ -1,248 +1,60 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-
 use breadsearch_shared::{Request, Response};
-
+#[cfg(feature = "legacy")]
 mod chunk;
+#[cfg(feature = "legacy")]
 mod embed;
 mod extract;
+#[cfg(feature = "legacy")]
 mod indexer;
+#[cfg(feature = "legacy")]
+mod legacy;
+mod lite;
+#[cfg(feature = "legacy")]
 mod model;
 mod power;
+#[cfg(feature = "semantic")]
+mod runtime;
+#[cfg(feature = "legacy")]
 mod serve;
+#[cfg(feature = "legacy")]
 mod store;
+#[cfg(feature = "legacy")]
 mod sync_ext;
-
-use embed::Backend;
-use indexer::{Indexer, SharedState};
-use store::Store;
-use sync_ext::MutexExt;
-
-const MODEL_URL: &str =
-    "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/main/onnx/model.onnx";
-const TOKENIZER_URL: &str =
-    "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/main/tokenizer.json";
-
-fn main() {
-    // Surfaces ort's EP-registration warnings/errors (e.g. a GPU EP silently
-    // falling back to CPU) by default, without requiring RUST_LOG to be set.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,ort=info")),
-        )
-        .init();
-
-    let raw_args: Vec<String> = std::env::args().collect();
-
-    // Extract global flags before command dispatch.
-    let use_npu = raw_args.iter().any(|a| a == "--npu");
-    let use_rocm = raw_args.iter().any(|a| a == "--rocm");
-    let use_cuda = raw_args.iter().any(|a| a == "--cuda");
-    let use_openvino = raw_args.iter().any(|a| a == "--openvino");
-
-    // Build a view of argv without backend flags for command matching.
-    let backend_flags = ["--npu", "--rocm", "--cuda", "--openvino"];
-    let args: Vec<&str> = raw_args
-        .iter()
-        .skip(1)
-        .filter(|a| !backend_flags.contains(&a.as_str()))
-        .map(|s| s.as_str())
-        .collect();
-
-    match args.first().copied() {
-        Some("--version") | Some("-V") => {
-            println!("breadmill {}", env!("CARGO_PKG_VERSION"));
-        }
-        Some("--fetch-model") | Some("fetch-model") => {
-            if let Err(e) = fetch_model() {
-                eprintln!("breadmill: {}", e);
-                std::process::exit(1);
-            }
-        }
-        Some("--reindex") | Some("reindex") => {
-            if let Err(e) = run_daemon(true, use_npu, use_rocm, use_cuda, use_openvino) {
-                eprintln!("breadmill: {}", e);
-                std::process::exit(1);
-            }
-        }
-        Some("query") => {
-            let q = args.get(1).copied().unwrap_or("");
-            if q.is_empty() {
-                eprintln!("usage: breadmill query <text>");
-                std::process::exit(1);
-            }
-            cli_query(q);
-        }
-        Some("status") => {
-            cli_status();
-        }
-        None | Some("serve") | Some("--serve") => {
-            if let Err(e) = run_daemon(false, use_npu, use_rocm, use_cuda, use_openvino) {
-                eprintln!("breadmill: {}", e);
-                std::process::exit(1);
-            }
-        }
-        Some(cmd) => {
-            eprintln!("breadmill: unknown command: {}", cmd);
-            eprintln!(
-                "usage: breadmill [serve|reindex|fetch-model|query <text>|status] [--npu|--rocm|--cuda|--openvino] [--version]"
-            );
-            std::process::exit(1);
-        }
+fn main() -> anyhow::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let command = args.first().map(String::as_str);
+    #[cfg(feature = "semantic")]
+    if command == Some("__bge") {
+        return lite::encoder::run();
     }
-}
-
-// ---- Daemon -----------------------------------------------------------------
-
-fn run_daemon(
-    force_reindex: bool,
-    use_npu: bool,
-    use_rocm: bool,
-    use_cuda: bool,
-    use_openvino: bool,
-) -> Result<(), String> {
+    if command == Some("__extract") {
+        return lite::scan::extract_child();
+    }
     let config = breadsearch_shared::Config::load();
-    let state_dir = breadsearch_shared::state_dir();
-    let cache_dir = breadsearch_shared::cache_dir();
-    let socket_path = breadsearch_shared::socket_path();
-    let dim = config.model.dim;
-    let snippet_len = config.search.snippet_len;
-    let search_limit = config.search.limit;
-
-    std::fs::create_dir_all(&state_dir).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-
-    // CLI flags always override config, otherwise an explicit --cuda/--npu on
-    // the command line would silently lose to an unrelated `backend = "..."`
-    // already sitting in config.toml, since that's whatever earlier branch a
-    // fixed if/else-if priority order happened to check first.
-    let backend_name = if use_npu {
-        "npu"
-    } else if use_rocm {
-        "rocm"
-    } else if use_cuda {
-        "cuda"
-    } else if use_openvino {
-        "openvino"
-    } else {
-        config.model.backend.as_str()
-    };
-
-    let backend = match backend_name {
-        "npu" => {
-            eprintln!("breadmill: NPU backend selected");
-            Backend::Npu {
-                cache_dir: cache_dir.clone(),
-            }
-        }
-        "rocm" => {
-            eprintln!("breadmill: ROCm backend selected");
-            Backend::Rocm
-        }
-        "cuda" => {
-            eprintln!("breadmill: CUDA backend selected");
-            Backend::Cuda
-        }
-        "openvino" => {
-            eprintln!("breadmill: OpenVINO backend selected");
-            Backend::OpenVino {
-                cache_dir: cache_dir.clone(),
-            }
-        }
-        _ => Backend::Cpu,
-    };
-
-    let store = Store::open(&state_dir, dim)?;
-    let state = Arc::new(SharedState::new(store));
-
-    // Load the embedder on a background thread: an OpenVINO/CUDA/etc EP
-    // compile can take minutes or hang outright, and doing this inline used
-    // to block the socket bind below until it finished. That turned "model
-    // still loading" into an indistinguishable "connection refused" for
-    // every client, including the GUI, for as long as the load took. The
-    // socket now opens immediately; serve.rs already answers "model not
-    // ready" (via `model_ready`) for any request that arrives before the
-    // background load finishes.
-    let model_dir = model_dir(&cache_dir);
-    let model_path = model_dir.join("model.onnx");
-    let tokenizer_path = model_dir.join("tokenizer.json");
-
-    if model_path.exists() && tokenizer_path.exists() {
-        // Captured once so later queries, explicit loads, and demand reloads
-        // all start the same background load.
-        let params = model::ModelParams {
-            model_path,
-            tokenizer_path,
-            dim,
-            backend,
-        };
-        *state.loader.lock_recover() = Some(params.clone());
-        model::load_in_background(&state, &params);
-    } else {
-        *state.model_error.lock_recover() = Some(format!(
-            "model files not found in {}, run: breadmill --fetch-model",
-            model_dir.display()
-        ));
-        eprintln!(
-            "breadmill: model files not found in {}, run: breadmill --fetch-model",
-            model_dir.display()
-        );
-    }
-
-    // Indexer runs in a background thread
-    {
-        let state_clone = Arc::clone(&state);
-        let config_clone = config.clone();
-        let state_dir_clone = state_dir.clone();
-
-        std::thread::spawn(move || {
-            let indexer = Indexer::new(state_clone, config_clone, state_dir_clone);
-            if force_reindex {
-                indexer.full_reindex();
-            }
-            indexer.run();
-        });
-    }
-
-    // Server runs on the main thread (blocking)
-    serve::run(&socket_path, Arc::clone(&state), snippet_len, search_limit);
-
-    Ok(())
-}
-
-// ---- Model fetch ------------------------------------------------------------
-
-fn fetch_model() -> Result<(), String> {
-    let cache_dir = breadsearch_shared::cache_dir();
-    let model_dir = model_dir(&cache_dir);
-    std::fs::create_dir_all(&model_dir).map_err(|e| e.to_string())?;
-
-    download_if_missing(MODEL_URL, &model_dir.join("model.onnx"))?;
-    download_if_missing(TOKENIZER_URL, &model_dir.join("tokenizer.json"))?;
-
-    eprintln!("breadmill: model files ready in {}", model_dir.display());
-    Ok(())
-}
-
-fn download_if_missing(url: &str, dest: &Path) -> Result<(), String> {
-    if dest.exists() {
-        eprintln!("  already present: {}", dest.display());
+    #[cfg(feature = "legacy")]
+    if config.search.engine == "legacy" && command != Some("fetch-bge") {
+        legacy::main();
         return Ok(());
     }
-    // Shared with breadarrd's own (previously reqwest/async, now also this
-    // same sync/ureq implementation) model downloader, see
-    // bread_onnx::download's doc comment.
-    bread_onnx::download::ensure_file(url, dest, None).map_err(|e| e.to_string())?;
+    match command {
+        Some("--version" | "-V" | "version") => println!("breadmill {}", env!("CARGO_PKG_VERSION")),
+        Some("status") => cli_status(),
+        Some("query") if args.len() > 1 => cli_query(&args[1..].join(" ")),
+        Some("--fetch-model" | "fetch-model" | "fetch-bge") => {
+            #[cfg(feature = "semantic")]
+            lite::encoder::fetch()?;
+            #[cfg(not(feature = "semantic"))]
+            anyhow::bail!("build with --features semantic to fetch BGE");
+        }
+        None | Some("serve" | "--serve" | "reindex" | "--reindex") => {
+            lite::serve(config, matches!(command, Some("reindex" | "--reindex")))?
+        }
+        _ => anyhow::bail!(
+            "usage: breadmill [serve|reindex|fetch-model|query <text>|status|--version]"
+        ),
+    }
     Ok(())
 }
-
-fn model_dir(cache_dir: &Path) -> PathBuf {
-    cache_dir.join("models")
-}
-
 // ---- CLI helpers ------------------------------------------------------------
 
 fn cli_query(query: &str) {

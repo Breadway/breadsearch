@@ -6,18 +6,20 @@ license = "MIT"
 
 [features]
 default = []
-npu = ["ort/vitis", "ort/load-dynamic"]
+semantic = ["dep:ort", "dep:tokenizers", "dep:ureq", "dep:flate2", "dep:tar"]
+legacy = ["semantic", "dep:bread-onnx", "dep:usearch", "dep:tracing-subscriber", "ort/migraphx", "ort/cuda", "ort/openvino", "ort/vitis"]
+npu = ["legacy", "ort/vitis", "ort/load-dynamic"]
 # "rocm" targets the MIGraphX execution provider, not ONNX Runtime's classic
 # ROCMExecutionProvider (--use_rocm build). Distro ROCm-enabled ONNX Runtime
 # packages (e.g. Arch's onnxruntime-rocm) are commonly built with --use_migraphx
 # instead; the classic ROCm EP needs a bespoke --use_rocm build that ships
 # libonnxruntime_providers_rocm.so, which most distros don't package.
-rocm = ["ort/migraphx", "ort/load-dynamic"]
-cuda = ["ort/cuda", "ort/load-dynamic"]
+rocm = ["legacy", "ort/migraphx", "ort/load-dynamic"]
+cuda = ["legacy", "ort/cuda", "ort/load-dynamic"]
 # Intel iGPU/dGPU (Arc) + CPU via OpenVINO. One EP covers Intel's whole
 # hardware line by device_type string ("CPU"/"GPU"/"GPU.0"/"NPU"/"HETERO:...");
 # we always request "GPU" since CPU is already covered by the cpu backend.
-openvino = ["ort/openvino", "ort/load-dynamic"]
+openvino = ["legacy", "ort/openvino", "ort/load-dynamic"]
 # All backends in one binary. Safe to combine: every backend here uses
 # ort's load-dynamic mode and needs no provider SDK at build time. Runtime
 # selection is explicit: ORT_DYLIB_PATH, otherwise the bundled CPU cache.
@@ -35,25 +37,15 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Embedding: ONNX Runtime + HF tokenizers.
-# All builds use ort's load-dynamic mode. The official ONNX Runtime 1.28.0
-# CPU library is checksum-verified at build time and embedded in breadmill;
-# at runtime it is extracted to the user's cache unless ORT_DYLIB_PATH is set.
-# bread-onnx v0.7.2 references the MIGraphX/CUDA/OpenVINO/Vitis provider APIs
-# without feature gates (see ECO-78), so those ort API features stay enabled.
-ort = { version = "2.0.0-rc.12", default-features = false, features = ["std", "tracing", "download-binaries", "tls-native", "copy-dylibs", "api-23", "load-dynamic", "migraphx", "cuda", "openvino", "vitis"] }
-tokenizers = "0"
-bread-onnx = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.7.2" }
-
-# Surfaces ort's own EP-registration tracing (e.g. a GPU EP silently failing to
-# register and falling back to CPU) as visible log output instead of nowhere.
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Vector index
-usearch = "2"
+anyhow = "1"
+ort = { optional = true, version = "2.0.0-rc.13", default-features = false, features = ["std", "api-23", "load-dynamic"] }
+tokenizers = { optional = true, version = "0.23" }
+bread-onnx = { optional = true, git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.7.2" }
+tracing-subscriber = { optional = true, version = "0.3", features = ["env-filter"] }
+usearch = { optional = true, version = "2" }
 
 # Metadata store
-rusqlite = { version = "0", features = ["bundled"] }
+rusqlite = { version = "0", features = ["bundled", "hooks"] }
 
 # File walking (respects .gitignore)
 ignore = "0"
@@ -71,12 +63,12 @@ sha2 = "0"
 hex = "0"
 
 # HTTP for model download
-ureq = "2"
+ureq = { optional = true, version = "2" }
 
 [build-dependencies]
-flate2 = "1"
-tar = "0.4"
-ureq = "2"
+flate2 = { optional = true, version = "1" }
+tar = { optional = true, version = "0.4" }
+ureq = { optional = true, version = "2" }
 sha2 = "0"
 
 # Serialization
