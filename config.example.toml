@@ -14,6 +14,9 @@ extensions = ["md", "txt", "org", "pdf", "odt", "docx"]
 max_file_mb = 10.0
 
 [search]
+# Full builds retain legacy by default. To trial hybrid, run breadmill fetch-bge.
+# engine = "hybrid" # hybrid, lexical or legacy
+# idle_seconds = 300 # hybrid worker; 0 disables idle eviction
 # Default number of results
 limit = 10
 # Max characters in snippet

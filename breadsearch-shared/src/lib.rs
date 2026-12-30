@@ -100,10 +100,21 @@ impl Default for IndexConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchConfig {
+    #[serde(default = "default_engine")]
+    pub engine: String,
+    #[serde(default = "default_idle")]
+    pub idle_seconds: u64,
     #[serde(default = "default_limit")]
     pub limit: usize,
     #[serde(default = "default_snippet_len")]
     pub snippet_len: usize,
+}
+
+fn default_engine() -> String {
+    "legacy".into()
+}
+fn default_idle() -> u64 {
+    300
 }
 
 fn default_limit() -> usize {
@@ -117,6 +128,8 @@ fn default_snippet_len() -> usize {
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
+            engine: default_engine(),
+            idle_seconds: default_idle(),
             limit: default_limit(),
             snippet_len: default_snippet_len(),
         }
