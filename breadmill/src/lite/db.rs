@@ -7,7 +7,7 @@ pub const DIM: usize = 384;
 // A new schema, tokenizer, checkpoint, prefix, pooling or window policy gets a new file.
 pub fn open() -> Result<Connection> {
     let db = Connection::open(
-        breadsearch_shared::state_dir().join("fts1-bge-ea104dac-i8-cls384-v1-448-64.sqlite"),
+        breadsearch_shared::state_dir().join("fts2-bge-ea104dac-i8-cls384-v1-448-64.sqlite"),
     )?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA cache_size=-8192; PRAGMA temp_store=FILE;")?;
@@ -15,7 +15,7 @@ pub fn open() -> Result<Connection> {
 }
 
 pub fn init(db: &Connection) -> Result<()> {
-    db.execute_batch("PRAGMA journal_mode=WAL;
+    db.execute_batch("PRAGMA page_size=16384; PRAGMA journal_mode=WAL;
  BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS docs(
  id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL, root TEXT NOT NULL,
@@ -70,7 +70,7 @@ pub struct Candidate {
     pub excerpt: String,
 }
 
-pub fn lexical(db: &Connection, q: &str, k: usize) -> Result<Vec<Candidate>> {
+pub fn lexical(db: &Connection, q: &str, k: usize, ranked: bool) -> Result<Vec<Candidate>> {
     let mut hits = Vec::new();
     let mut exact=db.prepare("SELECT id,substr(body,1,256) FROM docs WHERE path=?1 OR title=?1 COLLATE NOCASE ORDER BY path LIMIT ?2")?;
     let read = |r: &rusqlite::Row<'_>| {
@@ -90,7 +90,12 @@ pub fn lexical(db: &Connection, q: &str, k: usize) -> Result<Vec<Candidate>> {
         .collect::<Vec<_>>()
         .join(" OR ");
     if !terms.is_empty() && hits.len() < k {
-        let mut stmt=db.prepare("SELECT rowid,substr(snippet(ft,2,'','','...',32),1,2048) FROM ft WHERE ft MATCH ?1 ORDER BY bm25(ft,6,2,1),rowid LIMIT ?2")?;
+        let order = if ranked {
+            "ORDER BY bm25(ft,6,2,1),rowid"
+        } else {
+            ""
+        };
+        let mut stmt=db.prepare(&format!("SELECT rowid,substr(snippet(ft,2,'','','...',32),1,2048) FROM ft WHERE ft MATCH ?1 {order} LIMIT ?2"))?;
         for row in stmt.query_map(params![terms, k as i64], read)? {
             let hit = row?;
             if !hits.iter().any(|h| h.id == hit.id) {
@@ -106,7 +111,7 @@ pub fn lexical(db: &Connection, q: &str, k: usize) -> Result<Vec<Candidate>> {
 
 pub fn dense(db: &Connection, query: &[f32], k: usize, until: Instant) -> Result<Vec<Candidate>> {
     anyhow::ensure!(query.len() == DIM);
-    let mut stmt=db.prepare("SELECT doc,start,end,vector FROM passages JOIN docs ON docs.id=doc WHERE ready=1 ORDER BY doc")?;
+    let mut stmt=db.prepare("SELECT doc,start,end,vector FROM passages WHERE doc NOT IN (SELECT id FROM docs WHERE ready=0) ORDER BY doc")?;
     let mut rows = stmt.query([])?;
     let mut top: Vec<(f32, i64, i64, i64)> = Vec::new();
     let mut best: Option<(f32, i64, i64, i64)> = None;
@@ -121,11 +126,19 @@ pub fn dense(db: &Connection, query: &[f32], k: usize, until: Instant) -> Result
         anyhow::ensure!(Instant::now() < until, "dense deadline");
         let id: i64 = row.get(0)?;
         let bytes = row.get_ref(3)?.as_blob()?;
-        let score = bytes
-            .chunks_exact(4)
-            .zip(query)
-            .map(|(v, q)| f32::from_le_bytes(v.try_into().unwrap()) * q)
-            .sum::<f32>();
+        // Independent accumulators allow vectorization without changing storage precision.
+        let mut lanes = [0f32; 8];
+        for (block, q) in bytes
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .zip(query.as_chunks::<8>().0)
+        {
+            for i in 0..8 {
+                lanes[i] += f32::from_le_bytes(block[i * 4..i * 4 + 4].try_into().unwrap()) * q[i];
+            }
+        }
+        let score = lanes.iter().sum::<f32>();
         if let Some((_, prev, ..)) = best {
             if prev != id {
                 offer(best.take().unwrap());
@@ -204,11 +217,11 @@ mod tests {
         let results = search()?;
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].excerpt, "notice");
-        let combined = fuse(&db, [lexical(&db, "lease", 10)?, results], 10, 100)?;
+        let combined = fuse(&db, [lexical(&db, "lease", 10, true)?, results], 10, 100)?;
         assert_eq!(combined.len(), 2, "dense-only candidate missing");
         put(&db, "/", "/a.txt", "a.txt", "new body", "3", "c")?;
         assert!(search()?.is_empty());
-        assert!(lexical(&db, "notice", 10)?.is_empty());
+        assert!(lexical(&db, "notice", 10, true)?.is_empty());
         assert_eq!(
             db.execute("UPDATE docs SET ready=1 WHERE id=1 AND rev=1", [])?,
             0

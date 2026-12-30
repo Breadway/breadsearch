@@ -33,7 +33,7 @@ impl Server {
             Request::Query { query, limit } => {
                 let _ = self
                     .count
-                    .fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_add(1)));
+                    .try_update(Relaxed, Relaxed, |n| Some(n.saturating_add(1)));
                 let q = query.trim();
                 ensure!(!q.is_empty(), "empty query");
                 let k = limit.min(self.config.limit).clamp(1, 1000);
@@ -41,11 +41,22 @@ impl Server {
                 let deadline = Instant::now() + Duration::from_millis(200);
                 let rx = self.worker.as_ref().and_then(|w| w.query(q, deadline));
                 let tx = db.unchecked_transaction()?;
-                let until = Instant::now() + Duration::from_millis(100);
+                let until = Instant::now() + Duration::from_millis(40);
                 db.progress_handler(2000, Some(move || Instant::now() >= until))?;
-                let lexical = db::lexical(&tx, q, candidates);
+                let lexical = db::lexical(&tx, q, candidates, true);
                 db.progress_handler(0, None::<fn() -> bool>)?;
-                let lexical = lexical?;
+                // Keep exact names and the first literal matches when scoring the
+                // entire posting list would exhaust the interactive budget.
+                let unranked = lexical.as_ref().is_err_and(|e| {
+                    e.downcast_ref::<rusqlite::Error>()
+                        .and_then(|e| e.sqlite_error_code())
+                        == Some(rusqlite::ErrorCode::OperationInterrupted)
+                });
+                let lexical = if unranked {
+                    db::lexical(&tx, q, candidates, false)?
+                } else {
+                    lexical?
+                };
                 let dense = rx
                     .and_then(|rx| {
                         rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -69,7 +80,7 @@ impl Server {
                     "type":"hits", "hits":hits,
                     "mode": if hybrid {"hybrid"} else {"lexical"},
                     "score_kind":"rrf",
-                    "degraded_reason": if partial {Some("semantic backfill pending")} else {
+                    "degraded_reason": if unranked {Some("lexical ranking deadline")} else if partial {Some("semantic backfill pending")} else {
                         (self.worker.is_some() && !hybrid).then_some("semantic unavailable or deadline reached")
                     }
                 }))
