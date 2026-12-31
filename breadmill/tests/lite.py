@@ -74,7 +74,8 @@ def check_unreadable_file():
     wait_for(lambda: found("repairedmarker", "broken.docx"))
     # Flags inside query text are words to search for, not engine options.
     cli = subprocess.run(
-        [binary, "query", "--rocm", "repairedmarker"],
+        [binary, "query", "absentword", "--rocm", "repairedmarker"],
+        check=False,
         env=env,
         capture_output=True,
         text=True,
