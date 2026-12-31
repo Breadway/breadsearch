@@ -72,6 +72,8 @@ pub fn put(
 pub struct Lexical {
     /// Files whose name or path is the whole query.
     pub exact: Vec<i64>,
+    /// False when the exact-name lookup ran out of time: `exact` may then miss files.
+    pub exact_complete: bool,
     pub matches: Vec<i64>,
     /// False when ranking ran out of time: `matches` is then in index order.
     pub ranked: bool,
@@ -114,25 +116,26 @@ fn ids_within(
 const FALLBACK_BUDGET: Duration = Duration::from_millis(10);
 
 pub fn lexical(db: &Connection, q: &str, k: usize, budget: Duration) -> Result<Lexical> {
-    lexical_with(db, q, k, budget, FALLBACK_BUDGET)
+    lexical_with(db, q, k, budget / 4, budget, FALLBACK_BUDGET)
 }
 
-/// The exact-name and ranked passes share `budget`; exact name lookup is capped at a quarter
-/// of it so it cannot starve ranking. A ranked timeout starts a fresh `fallback_budget` for
-/// the unranked fallback. Total worst case is `budget + fallback_budget` (50 ms by default),
-/// plus SQLite progress-handler granularity.
+/// The exact-name and ranked passes share `budget`; exact name lookup is capped at
+/// `exact_budget`, a quarter of it by default, so it cannot starve ranking. A ranked timeout
+/// starts a fresh `fallback_budget` for the unranked fallback. Total worst case is
+/// `budget + fallback_budget` (50 ms by default), plus SQLite progress-handler granularity.
 fn lexical_with(
     db: &Connection,
     q: &str,
     k: usize,
+    exact_budget: Duration,
     budget: Duration,
     fallback_budget: Duration,
 ) -> Result<Lexical> {
     let start = Instant::now();
     let until = start + budget;
-    let exact_until = start + budget / 4;
+    let exact_until = start + exact_budget;
     let mut exact = Vec::new();
-    ids_within(
+    let exact_complete = ids_within(
         db,
         "SELECT id,path FROM (SELECT id,path FROM docs WHERE path=?1
          UNION SELECT id,path FROM docs WHERE title=?1 COLLATE NOCASE
@@ -171,6 +174,7 @@ fn lexical_with(
     matches.retain(|id| !exact.contains(id));
     Ok(Lexical {
         exact,
+        exact_complete,
         matches,
         ranked,
     })
@@ -421,6 +425,7 @@ mod tests {
         put(&db, "/", "/the", "the", "named", "1", "c")?;
         let cut_short = |exact: Vec<i64>| Lexical {
             exact,
+            exact_complete: true,
             matches: vec![1],
             ranked: false,
         };
@@ -502,7 +507,7 @@ mod tests {
         // generous fallback allowance keeps the test independent of machine speed.
         let fallback = Duration::from_secs(5);
         for (name, query) in [("common16", common), ("rare16", rare)] {
-            let found = lexical_with(&db, &query, 50, Duration::ZERO, fallback)?;
+            let found = lexical_with(&db, &query, 50, Duration::ZERO, Duration::ZERO, fallback)?;
             assert!(!found.ranked, "{name}: ranked pass did not time out");
             assert_eq!(
                 found.matches.len(),
@@ -512,6 +517,20 @@ mod tests {
             let hits = fuse(&db, &query, found, &[], 10, 80)?;
             assert_eq!(hits.len(), 10, "{name}: fuse must return k hits");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cut_short_exact_names_are_reported() -> Result<()> {
+        let db = large_corpus()?;
+        db.execute("UPDATE docs SET title='README'", [])?;
+        let long = Duration::from_secs(5);
+        let found = lexical_with(&db, "README", 50, Duration::ZERO, long, long)?;
+        assert!(!found.exact_complete);
+        assert!(found.ranked);
+        let found = lexical_with(&db, "README", 50, long, long, long)?;
+        assert!(found.exact_complete);
+        assert_eq!(found.exact.len(), 50);
         Ok(())
     }
 

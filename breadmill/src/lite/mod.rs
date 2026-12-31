@@ -43,6 +43,7 @@ impl Server {
                 let tx = db.unchecked_transaction()?;
                 let lexical = db::lexical(&tx, q, candidates, Duration::from_millis(40))?;
                 let unranked = !lexical.ranked;
+                let exact_cut = !lexical.exact_complete;
                 let dense = rx
                     .and_then(|rx| {
                         rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -68,7 +69,7 @@ impl Server {
                     "type":"hits", "hits":hits,
                     "mode": if hybrid {"hybrid"} else {"lexical"},
                     "score_kind":"rrf",
-                    "degraded_reason": if unranked {Some("lexical ranking deadline")} else if partial {Some("semantic backfill pending")} else {
+                    "degraded_reason": if unranked {Some("lexical ranking deadline")} else if exact_cut {Some("exact name deadline")} else if partial {Some("semantic backfill pending")} else {
                         (self.worker.is_some() && !hybrid).then_some("semantic unavailable or deadline reached")
                     }
                 }))
