@@ -19,13 +19,15 @@ cargo build --locked --release -p breadmill --features semantic # hybrid, CPU
 target/release/breadmill fetch-bge                              # hybrid only
 ```
 
-In the `[search]` section of `~/.config/breadsearch/config.toml`, set `engine = "hybrid"` or `engine = "lexical"` and restart breadmill. The `full` distribution still selects `legacy` when omitted, pending corpus evaluation. Without the legacy feature, the build uses hybrid if compiled with `semantic`, otherwise lexical. The `[model]` table and accelerator flags are legacy settings. `fetch-model` follows the selected engine; `fetch-bge` always targets the pinned BGE-small-en-v1.5 INT8 export. Only the fetch commands download weights.
+In the `[search]` section of `~/.config/breadsearch/config.toml`, set `engine` to `"hybrid"`, `"lexical"` or `"legacy"` and restart breadmill. Every build defaults to `hybrid`; one compiled without `semantic` answers with keywords only. The `[model]` table and accelerator flags are legacy settings: passing `--npu`, `--rocm`, `--cuda` or `--openvino` selects the legacy engine, while `backend` in the config needs `engine = "legacy"` as well. `fetch-model` follows the selected engine; `fetch-bge` always targets the pinned BGE-small-en-v1.5 INT8 export. Only the fetch commands download weights.
 
-The first run rebuilds from original documents into a separate `fts2-*.sqlite` file in the state directory. Allow space for both generations. Lexical edits commit before embedding. The CPU child starts on pending work, explicit load or demand. It embeds 448-token passages with 64-token overlap. `idle_seconds = 300` controls eviction (0 disables it). Explicit unload pauses backfill until a query or load. Missing weights, cold starts and semantic timeouts leave keyword search available. A first keyword-only response can miss synonyms; retry after `model_ready` and check `semantic_coverage`. To roll back, stop the daemon, select `legacy` in the full build and restart with the original model and state. Reindex if the files changed during the trial.
+The first run rebuilds from original documents into a separate `fts2-*.sqlite` file in the state directory. Allow space for both generations. Lexical edits commit before embedding. The CPU child starts on pending work, explicit load or demand. It embeds 448-token passages with 64-token overlap. `idle_seconds = 300` controls eviction (0 disables it). Explicit unload pauses backfill until a query or load. Missing weights, cold starts and semantic timeouts leave keyword search available. A first keyword-only response can miss synonyms; retry after `model_ready` and check `semantic_coverage`. A file that cannot be read is logged once and tried again when it changes, on `reindex` or after a restart.
+
+**Upgrading from 0.3:** the first start builds the new index next to the old one, and bakery downloads the model. To go back, set `engine = "legacy"` and restart; the old model and index are left in place. Reindex if files changed in between.
 
 The existing JSON socket returns file hits with extra `mode`, `degraded_reason` and `score_kind` fields. Lite scores use reciprocal rank fusion, not cosine thresholds. `indexed` counts files, `pending` counts documents awaiting embeddings in hybrid mode. Search is limited to 1,000 results and 16 literal keyword terms. Extracted text is capped at 4 MiB per document. Power settings govern scans and semantic backfill.
 
-For a disposable two-document test, use `python3 breadmill/tests/lite.py target/release/breadmill lexical`. For a hybrid build after fetching BGE, use `TEST_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}" python3 breadmill/tests/lite.py target/release/breadmill hybrid`. The probe isolates config, socket and state, checks edits and restarts, and prints process-tree PSS and 30-request latency. Evaluate first-response and warm relevance on representative files before changing distribution defaults.
+For a disposable two-document test, use `python3 breadmill/tests/lite.py target/release/breadmill lexical`. For a hybrid build after fetching BGE, use `TEST_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}" python3 breadmill/tests/lite.py target/release/breadmill hybrid`. The probe isolates config, socket and state, checks edits and restarts, and prints process-tree PSS and 30-request latency.
 
 ## Full build and legacy engine
 
@@ -82,13 +84,13 @@ overrides `backend` in config.toml, not the other way around.
 
 ## Setup
 
-**1. Fetch the embedding model** (~550 MB, downloaded once from Hugging Face):
+**1. Fetch the embedding model** (~34 MB, downloaded once from Hugging Face; bakery does this on install):
 
 ```
 breadmill fetch-model
 ```
 
-Model files are stored in `~/.cache/breadsearch/models/`.
+Model files are stored in `~/.cache/breadsearch/bge-small-en-v1.5/`. With `engine = "legacy"` the same command fetches Nomic (~550 MB) into `~/.cache/breadsearch/models/`.
 
 **2. Enable the systemd user service:**
 
@@ -115,7 +117,7 @@ breadsearch
 
 Invoking again while running closes the window (PID-toggle). Bind to a hotkey in your compositor config.
 
-Results show: filename/title, full path, and a snippet from the matching chunk. Score is cosine similarity as a percentage.
+Results show: filename/title, full path, and a snippet from the matching chunk.
 
 User CSS overrides go in `~/.config/breadsearch/style.css`.
 
@@ -156,10 +158,12 @@ excludes     = []          # paths to skip (prefix match)
 max_file_mb  = 10.0
 
 [search]
+engine       = "hybrid"    # "hybrid", "lexical" or "legacy"
+idle_seconds = 300         # unload the hybrid model when idle; 0 keeps it
 limit        = 10          # max results per query
 snippet_len  = 200         # max characters in result snippet
 
-[model]
+[model]                    # legacy engine only
 name         = "nomic-embed-text-v1.5"
 dim          = 768
 backend      = "cpu"       # "cpu", "npu", "rocm", "cuda", or "openvino"

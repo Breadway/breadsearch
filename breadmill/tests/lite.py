@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 binary, engine = sys.argv[1:]
@@ -38,6 +39,41 @@ def wait_for(check):
 
 def query(text):
     return call("query", query=text, limit=10)
+
+
+def check_unreadable_file():
+    """An unreadable file is extracted again only when it changes or on a reindex."""
+
+    def failures():
+        return log.read_text().count("cannot read")
+
+    def found(text, title):
+        # Hybrid search always returns the nearest files, so look for this one.
+        return any(h["title"] == title for h in query(text)["hits"])
+
+    broken = docs / "broken.docx"
+    broken.write_text("not a zip archive")
+    wait_for(failures)
+    time.sleep(1.5)
+    before = failures()
+    for name in ("first", "second"):
+        # A directory moved into a root forces a full rescan, which finds its file.
+        outside = root / name
+        outside.mkdir()
+        (outside / "note.txt").write_text(f"rescanmarker{name}")
+        outside.rename(docs / name)
+        wait_for(lambda name=name: found(f"rescanmarker{name}", "note.txt"))
+        (docs / name).rename(outside)
+        wait_for(lambda name=name: not found(f"rescanmarker{name}", "note.txt"))
+    assert failures() == before, log.read_text()
+    assert call("reindex")["type"] == "ok"
+    wait_for(lambda: failures() > before)
+    with zipfile.ZipFile(root / "fixed.docx", "w") as archive:
+        archive.writestr("word/document.xml", "<a><t>repairedmarker</t></a>")
+    (root / "fixed.docx").rename(broken)
+    wait_for(lambda: found("repairedmarker", "broken.docx"))
+    broken.unlink()
+    wait_for(lambda: not found("repairedmarker", "broken.docx"))
 
 
 def pss():
@@ -80,7 +116,9 @@ idle_seconds = 3
         XDG_CACHE_HOME=os.environ.get("TEST_CACHE", str(root / "cache")),
     )
     for iteration in range(2):
-        process = subprocess.Popen([binary, "serve"], env=env)
+        log = root / f"daemon-{iteration}.log"
+        with log.open("w") as stream:
+            process = subprocess.Popen([binary, "serve"], env=env, stderr=stream)
         try:
             wait_for(lambda: call("status")["type"] == "status_info")
             if iteration:
@@ -128,6 +166,7 @@ idle_seconds = 3
                 break
             assert result["hits"][0]["title"] == "config.txt", result
             assert call("status")["indexed"] == 2
+            check_unreadable_file()
             if engine == "hybrid":
                 wait_for(lambda: call("status")["in_flight"] == 0)
                 assert call("unload_model")["type"] == "ok"

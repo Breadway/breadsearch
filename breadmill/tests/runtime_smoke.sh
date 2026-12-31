@@ -73,6 +73,8 @@ run_case() {
   cat > "$cfg/breadsearch/config.toml" <<'EOF'
 [index]
 roots = []
+[search]
+engine = "legacy"
 [model]
 backend = "cpu"
 EOF
@@ -150,6 +152,8 @@ for worker in 1 2; do
   cat > "$cfg/breadsearch/config.toml" <<'EOF'
 [index]
 roots = []
+[search]
+engine = "legacy"
 [model]
 backend = "cpu"
 EOF
