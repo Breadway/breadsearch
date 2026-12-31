@@ -108,15 +108,37 @@ fn ids_within(
     }
 }
 
+/// Fresh allowance for the unranked fallback after ranking runs out of time. Fallback only
+/// scans FTS matches in index order until the candidate limit, measured under 1 ms on a
+/// 6.8 MB corpus; 10 ms leaves headroom for debug builds and slower disks.
+const FALLBACK_BUDGET: Duration = Duration::from_millis(10);
+
 pub fn lexical(db: &Connection, q: &str, k: usize, budget: Duration) -> Result<Lexical> {
-    // Exact, ranked, and fallback passes share one budget so a retry cannot double the deadline.
-    let until = Instant::now() + budget;
+    lexical_with(db, q, k, budget, FALLBACK_BUDGET)
+}
+
+/// The exact-name and ranked passes share `budget`; exact name lookup is capped at a quarter
+/// of it so it cannot starve ranking. A ranked timeout starts a fresh `fallback_budget` for
+/// the unranked fallback. Total worst case is `budget + fallback_budget` (50 ms by default),
+/// plus SQLite progress-handler granularity.
+fn lexical_with(
+    db: &Connection,
+    q: &str,
+    k: usize,
+    budget: Duration,
+    fallback_budget: Duration,
+) -> Result<Lexical> {
+    let start = Instant::now();
+    let until = start + budget;
+    let exact_until = start + budget / 4;
     let mut exact = Vec::new();
     ids_within(
         db,
-        "SELECT id FROM docs WHERE path=?1 OR title=?1 COLLATE NOCASE ORDER BY path LIMIT ?2",
+        "SELECT id,path FROM (SELECT id,path FROM docs WHERE path=?1
+         UNION SELECT id,path FROM docs WHERE title=?1 COLLATE NOCASE
+         ORDER BY path LIMIT ?2) ORDER BY path",
         params![q, k as i64],
-        until,
+        exact_until,
         &mut exact,
     )?;
     let query = terms(q)
@@ -136,11 +158,12 @@ pub fn lexical(db: &Connection, q: &str, k: usize, budget: Duration) -> Result<L
         )?;
         if !ranked {
             matches.clear();
+            let fallback_until = Instant::now() + fallback_budget;
             ids_within(
                 db,
                 "SELECT rowid FROM ft WHERE ft MATCH ?1 LIMIT ?2",
                 args,
-                until,
+                fallback_until,
                 &mut matches,
             )?;
         }
@@ -421,6 +444,74 @@ mod tests {
         );
         // No time at all still returns without an error.
         lexical(&db, "the", 5, Duration::ZERO)?;
+        Ok(())
+    }
+
+    fn large_corpus() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        init(&db)?;
+        let common: Vec<String> = (0..16).map(|i| format!("common{i:02}")).collect();
+        let rare: Vec<String> = (0..16).map(|i| format!("rareword{i:02}")).collect();
+        let filler = "the of and to in a is that for it as was with be by on not he this are or from at which but have an they you were her she there would their we him been has when who will more no if out so said what up its about into than them can only other new some could time these two may then do first any my now such like our over man me even most made after also did many before must through back years where much your way well down should because each just those people how too little state good very make world still own see men work long get here between both life being under never day same another know while last might us great old year off come since against go came right used take three ";
+        let tx = db.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO docs(path,root,title,body,stamp,hash,ready) \
+                 VALUES(?1,'/',?2,?3,'1',?4,1)",
+            )?;
+            for i in 0..1266 {
+                let mut body = String::new();
+                for term in &common {
+                    body.push_str(term);
+                    body.push(' ');
+                }
+                for (j, term) in rare.iter().enumerate() {
+                    if (i + j * 7) % 17 == 0 {
+                        body.push_str(term);
+                        body.push(' ');
+                    }
+                }
+                while body.len() < 5400 {
+                    body.push_str(filler);
+                }
+                body.truncate(5400);
+                stmt.execute(params![
+                    format!("/doc{i:04}.txt"),
+                    format!("doc{i:04}.txt"),
+                    body,
+                    format!("hash{i}")
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(db)
+    }
+
+    #[test]
+    fn timed_out_ranking_keeps_bounded_fallback_results() -> Result<()> {
+        let db = large_corpus()?;
+        let common = (0..16)
+            .map(|i| format!("common{i:02}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let rare = (0..16)
+            .map(|i| format!("rareword{i:02}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        // A zero ranking budget interrupts the ranked pass deterministically; the
+        // generous fallback allowance keeps the test independent of machine speed.
+        let fallback = Duration::from_secs(5);
+        for (name, query) in [("common16", common), ("rare16", rare)] {
+            let found = lexical_with(&db, &query, 50, Duration::ZERO, fallback)?;
+            assert!(!found.ranked, "{name}: ranked pass did not time out");
+            assert_eq!(
+                found.matches.len(),
+                50,
+                "{name}: fallback must fill candidate limit"
+            );
+            let hits = fuse(&db, &query, found, &[], 10, 80)?;
+            assert_eq!(hits.len(), 10, "{name}: fuse must return k hits");
+        }
         Ok(())
     }
 
