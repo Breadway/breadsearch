@@ -85,6 +85,26 @@ def check_unreadable_file():
     wait_for(lambda: not found("repairedmarker", "broken.docx"))
 
 
+def check_long_query():
+    """Large files full of common words must not cost a long query its ranking."""
+    text = "what happens to the environment when it gets hotter"
+    filler = "what happens when it gets to the end of the day and then "
+    big = [docs / f"big{i}.txt" for i in range(5)]
+    for path in big:
+        path.write_text(filler * 35000)
+    (docs / "climate.txt").write_text("the environment changes when it gets hotter")
+    # Let the scanner read all of them before timing anything.
+    wait_for(lambda: call("status")["indexed"] == 8)
+    for _ in range(10):
+        result = query(text)
+        assert result["degraded_reason"] is None, result["degraded_reason"]
+        assert result["hits"][0]["title"] == "climate.txt", result
+        assert "hotter" in result["hits"][0]["snippet"], result
+    for path in [*big, docs / "climate.txt"]:
+        path.unlink()
+    wait_for(lambda: call("status")["indexed"] == 2)
+
+
 def pss():
     pid = process.pid
     children = set()
@@ -176,6 +196,8 @@ idle_seconds = 3
             assert result["hits"][0]["title"] == "config.txt", result
             assert call("status")["indexed"] == 2
             check_unreadable_file()
+            if engine == "lexical":
+                check_long_query()
             if engine == "hybrid":
                 wait_for(lambda: call("status")["in_flight"] == 0)
                 assert call("unload_model")["type"] == "ok"
