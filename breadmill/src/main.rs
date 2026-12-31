@@ -55,13 +55,18 @@ fn main() -> anyhow::Result<()> {
     }
     Ok(())
 }
-/// The accelerator flags belong to the legacy engine, so passing one selects it.
+/// The accelerator flags belong to the legacy engine, so passing one selects it. Commands that
+/// only talk to the running daemon do not depend on the engine, and query text may look like a flag.
 #[cfg(feature = "legacy")]
 fn wants_legacy(engine: &str, args: &[String]) -> bool {
+    let shared = ["query", "status", "version", "--version", "-V", "fetch-bge"];
+    if args.first().is_some_and(|a| shared.contains(&a.as_str())) {
+        return false;
+    }
     let accelerated = args
         .iter()
         .any(|a| ["--npu", "--rocm", "--cuda", "--openvino"].contains(&a.as_str()));
-    (engine == "legacy" || accelerated) && args.first().is_none_or(|a| a != "fetch-bge")
+    engine == "legacy" || accelerated
 }
 
 #[cfg(all(test, feature = "legacy"))]
@@ -78,6 +83,14 @@ mod tests {
         assert!(wants_legacy(&engine, &args(&["serve", "--npu"])));
         assert!(wants_legacy("legacy", &args(&["fetch-model"])));
         assert!(!wants_legacy("legacy", &args(&["fetch-bge"])));
+        for engine in ["hybrid", "legacy"] {
+            assert!(!wants_legacy(engine, &args(&["query", "--rocm"])));
+            assert!(!wants_legacy(
+                engine,
+                &args(&["query", "install", "--cuda", "driver"])
+            ));
+            assert!(!wants_legacy(engine, &args(&["status"])));
+        }
     }
 }
 

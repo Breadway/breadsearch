@@ -229,6 +229,7 @@ repo: only compile-checked, for the same reason as CUDA.
 | Purpose | Path |
 |---------|------|
 | Config  | `~/.config/breadsearch/` |
-| Index (SQLite + HNSW) | `~/.local/state/breadsearch/` |
-| Model cache | `~/.cache/breadsearch/models/` |
+| Index (SQLite; legacy adds HNSW) | `~/.local/state/breadsearch/` |
+| Hybrid model cache | `~/.cache/breadsearch/bge-small-en-v1.5/` |
+| Legacy model cache | `~/.cache/breadsearch/models/` |
 | Unix socket | `$XDG_RUNTIME_DIR/breadmill.sock` |

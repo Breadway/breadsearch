@@ -72,6 +72,14 @@ def check_unreadable_file():
         archive.writestr("word/document.xml", "<a><t>repairedmarker</t></a>")
     (root / "fixed.docx").rename(broken)
     wait_for(lambda: found("repairedmarker", "broken.docx"))
+    # Flags inside query text are words to search for, not engine options.
+    cli = subprocess.run(
+        [binary, "query", "--rocm", "repairedmarker"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert cli.returncode == 0 and "broken.docx" in cli.stdout, cli
     broken.unlink()
     wait_for(lambda: not found("repairedmarker", "broken.docx"))
 
