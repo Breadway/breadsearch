@@ -55,6 +55,12 @@ jobs:
           name: breadsearch-dev-symbols
           path: symbols/
 
+      - name: generate third-party notices
+        run: |
+          set -euo pipefail
+          cd src
+          bash ci/build.sh cargo about generate --locked --config about.toml --output-file THIRD_PARTY_NOTICES.txt about.hbs
+
       - name: stage artifacts
         run: |
           set -euo pipefail
@@ -75,6 +81,7 @@ jobs:
           cp "${ORT_LICENSE}" dist/onnxruntime-LICENSE.txt
           cp "${ORT_NOTICES}" dist/onnxruntime-ThirdPartyNotices.txt
           tar -czf dist/onnxruntime-notices.tar.gz -C "$(dirname "${ORT_NOTICES}")" ThirdPartyNotices.txt
+          cp "src/THIRD_PARTY_NOTICES.txt" dist/
 
       - uses: actions/upload-artifact@v4
         with:
