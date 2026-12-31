@@ -32,7 +32,7 @@ fn main() -> anyhow::Result<()> {
     }
     let config = breadsearch_shared::Config::load();
     #[cfg(feature = "legacy")]
-    if config.search.engine == "legacy" && command != Some("fetch-bge") {
+    if wants_legacy(&config.search.engine, &args) {
         legacy::main();
         return Ok(());
     }
@@ -55,6 +55,45 @@ fn main() -> anyhow::Result<()> {
     }
     Ok(())
 }
+/// The accelerator flags belong to the legacy engine, so passing one selects it. Commands that
+/// only talk to the running daemon do not depend on the engine, and query text may look like a flag.
+#[cfg(feature = "legacy")]
+fn wants_legacy(engine: &str, args: &[String]) -> bool {
+    let shared = ["query", "status", "version", "--version", "-V", "fetch-bge"];
+    if args.first().is_some_and(|a| shared.contains(&a.as_str())) {
+        return false;
+    }
+    let accelerated = args
+        .iter()
+        .any(|a| ["--npu", "--rocm", "--cuda", "--openvino"].contains(&a.as_str()));
+    engine == "legacy" || accelerated
+}
+
+#[cfg(all(test, feature = "legacy"))]
+mod tests {
+    use super::wants_legacy;
+
+    #[test]
+    fn hybrid_is_the_default_and_flags_select_legacy() {
+        let engine = breadsearch_shared::Config::default().search.engine;
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!wants_legacy(&engine, &args(&[])));
+        assert!(!wants_legacy(&engine, &args(&["fetch-model"])));
+        assert!(wants_legacy(&engine, &args(&["--rocm"])));
+        assert!(wants_legacy(&engine, &args(&["serve", "--npu"])));
+        assert!(wants_legacy("legacy", &args(&["fetch-model"])));
+        assert!(!wants_legacy("legacy", &args(&["fetch-bge"])));
+        for engine in ["hybrid", "legacy"] {
+            assert!(!wants_legacy(engine, &args(&["query", "--rocm"])));
+            assert!(!wants_legacy(
+                engine,
+                &args(&["query", "install", "--cuda", "driver"])
+            ));
+            assert!(!wants_legacy(engine, &args(&["status"])));
+        }
+    }
+}
+
 // ---- CLI helpers ------------------------------------------------------------
 
 fn cli_query(query: &str) {

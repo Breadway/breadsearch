@@ -132,11 +132,24 @@ impl Scan {
         if !force && old.as_ref() == Some(&current) {
             return Ok(());
         }
+        // An unreadable file has no docs row, so its stamp is kept apart. The table is
+        // temporary: a restart, and with it a newer extractor, tries the file again.
+        if !force
+            && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM failed WHERE path=? AND stamp=?)",
+                [key, &current],
+                |r| r.get(0),
+            )?
+        {
+            return Ok(());
+        }
         let text = match extract(path) {
             Ok(s) => s,
             Err(e) => {
                 self.db.execute("DELETE FROM docs WHERE path=?", [key])?;
-                eprintln!("breadmill: skipped extraction: {e}");
+                self.db
+                    .execute("INSERT OR REPLACE INTO failed VALUES(?,?)", [key, &current])?;
+                eprintln!("breadmill: cannot read {key}: {e}");
                 return Ok(());
             }
         };
@@ -253,7 +266,7 @@ impl Scan {
 pub fn run(config: Config, reindex: Arc<AtomicBool>) -> Result<()> {
     let db = db::open()?;
     let roots: Vec<_> = config.index.roots.iter().map(|r| expand(r)).collect();
-    db.execute_batch("CREATE TEMP TABLE roots(path TEXT PRIMARY KEY); CREATE TEMP TABLE seen(path TEXT PRIMARY KEY);")?;
+    db.execute_batch("CREATE TEMP TABLE roots(path TEXT PRIMARY KEY); CREATE TEMP TABLE seen(path TEXT PRIMARY KEY); CREATE TEMP TABLE failed(path TEXT PRIMARY KEY, stamp TEXT NOT NULL);")?;
     for root in &roots {
         db.execute(
             "INSERT OR IGNORE INTO roots VALUES(?)",

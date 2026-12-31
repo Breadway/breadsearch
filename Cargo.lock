@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "breadmill"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bread-onnx",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "breadsearch"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bread-screenshots",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "breadsearch-shared"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",

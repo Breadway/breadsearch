@@ -16,5 +16,6 @@ example = "config.example.toml"
 
 [install]
 post_install = [
+    "breadmill fetch-bge || echo 'breadsearch: model download failed, keyword search still works; retry with: breadmill fetch-bge'",
     "systemctl --user start breadmill.service 2>/dev/null || breadmill &",
 ]

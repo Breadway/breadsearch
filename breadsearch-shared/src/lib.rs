@@ -111,7 +111,7 @@ pub struct SearchConfig {
 }
 
 fn default_engine() -> String {
-    "legacy".into()
+    "hybrid".into()
 }
 fn default_idle() -> u64 {
     300

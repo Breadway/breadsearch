@@ -32,7 +32,6 @@ fn build_css(p: &Palette) -> String {
          .hit-title {{ font-size: 14px; }}\
          .hit-muted {{ opacity: 0.6; font-size: 12px; }}\
          .hit-snippet {{ opacity: 0.75; font-size: 11px; font-style: italic; }}\
-         .hit-score {{ opacity: 0.5; font-size: 11px; }}\
          image {{ margin-right: 8px; }}",
         bg_panel = bg_panel,
         surface = p.color0,
@@ -67,11 +66,6 @@ fn make_hit_row(hit: &Hit) -> gtk4::ListBoxRow {
     title.set_hexpand(true);
     title.set_ellipsize(EllipsizeMode::End);
     hbox.append(&title);
-
-    let score_lbl = Label::new(Some(&format!("{:.0}%", hit.score * 100.0)));
-    score_lbl.add_css_class("hit-score");
-    score_lbl.set_xalign(1.0);
-    hbox.append(&score_lbl);
 
     vbox.append(&hbox);
 

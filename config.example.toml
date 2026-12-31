@@ -14,14 +14,17 @@ extensions = ["md", "txt", "org", "pdf", "odt", "docx"]
 max_file_mb = 10.0
 
 [search]
-# Full builds retain legacy by default. To trial hybrid, run breadmill fetch-bge.
-# engine = "hybrid" # hybrid, lexical or legacy
-# idle_seconds = 300 # hybrid worker; 0 disables idle eviction
+# "hybrid" (default) matches keywords and meaning, "lexical" matches keywords only,
+# "legacy" is the old Nomic engine and the only one that uses [model].
+engine = "hybrid"
+# Unload the hybrid model after this many idle seconds; 0 keeps it loaded
+idle_seconds = 300
 # Default number of results
 limit = 10
 # Max characters in snippet
 snippet_len = 200
 
+# Legacy engine only
 [model]
 # Embedding model name (informational; breadmill uses the ONNX files it fetches)
 name = "nomic-embed-text-v1.5"
