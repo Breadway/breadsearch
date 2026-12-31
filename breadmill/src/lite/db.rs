@@ -83,15 +83,14 @@ fn terms(q: &str) -> impl Iterator<Item = &str> {
         .take(16)
 }
 
-/// Collect ids until the query ends or `budget` runs out. Returns whether it finished.
+/// Collect ids until the query ends or `until` passes. Returns whether it finished.
 fn ids_within(
     db: &Connection,
     sql: &str,
     args: impl rusqlite::Params,
-    budget: Duration,
+    until: Instant,
     out: &mut Vec<i64>,
 ) -> Result<bool> {
-    let until = Instant::now() + budget;
     db.progress_handler(2000, Some(move || Instant::now() >= until))?;
     let result = (|| -> rusqlite::Result<()> {
         for id in db.prepare(sql)?.query_map(args, |r| r.get(0))? {
@@ -110,12 +109,14 @@ fn ids_within(
 }
 
 pub fn lexical(db: &Connection, q: &str, k: usize, budget: Duration) -> Result<Lexical> {
+    // Exact, ranked, and fallback passes share one budget so a retry cannot double the deadline.
+    let until = Instant::now() + budget;
     let mut exact = Vec::new();
     ids_within(
         db,
         "SELECT id FROM docs WHERE path=?1 OR title=?1 COLLATE NOCASE ORDER BY path LIMIT ?2",
         params![q, k as i64],
-        budget,
+        until,
         &mut exact,
     )?;
     let query = terms(q)
@@ -130,7 +131,7 @@ pub fn lexical(db: &Connection, q: &str, k: usize, budget: Duration) -> Result<L
             db,
             "SELECT rowid FROM ft WHERE ft MATCH ?1 ORDER BY bm25(ft,6,2,1),rowid LIMIT ?2",
             args,
-            budget,
+            until,
             &mut matches,
         )?;
         if !ranked {
@@ -139,7 +140,7 @@ pub fn lexical(db: &Connection, q: &str, k: usize, budget: Duration) -> Result<L
                 db,
                 "SELECT rowid FROM ft WHERE ft MATCH ?1 LIMIT ?2",
                 args,
-                budget,
+                until,
                 &mut matches,
             )?;
         }
@@ -251,15 +252,21 @@ pub fn fuse(
         .map(|(id, mut hit)| {
             let body: String = stmt.query_row([id], |r| r.get(0))?;
             let passage = dense.iter().find(|p| p.id == id);
-            let start = if keyword.contains(&id) {
-                match_start(&body, q, len)
+            let matched = keyword
+                .contains(&id)
+                .then(|| match_start(&body, q, len))
+                .flatten();
+            let (start, end, contextual) = match (matched, passage) {
+                (Some(at), Some(p)) => (at, (p.end as usize).max(at), true),
+                (Some(at), None) => (at, body.len(), true),
+                (None, Some(p)) => (p.start as usize, p.end as usize, false),
+                (None, None) => (0, body.len(), false),
+            };
+            hit.snippet = if contextual {
+                excerpt(&body, start, end, len)
             } else {
-                None
-            }
-            .or(passage.map(|p| p.start as usize))
-            .unwrap_or(0);
-            let end = passage.map_or(body.len(), |p| (p.end as usize).max(start));
-            hit.snippet = excerpt(&body, start, end, len);
+                exact_excerpt(&body, start, end, len)
+            };
             Ok(hit)
         })
         .collect()
@@ -306,6 +313,13 @@ fn match_start(body: &str, q: &str, len: usize) -> Option<usize> {
         }
     }
     (best.0 > 0).then_some(best.1)
+}
+
+/// `len` characters of `body` from `start` to `end`, used for semantic passages with no query word.
+fn exact_excerpt(body: &str, start: usize, end: usize, len: usize) -> String {
+    let start = body.floor_char_boundary(start.min(body.len()));
+    let end = body.floor_char_boundary(end.max(start).min(body.len()));
+    body[start..end].trim_start().chars().take(len).collect()
 }
 
 /// `len` characters of `body`, from the start of a word shortly before `start`.
